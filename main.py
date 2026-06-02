@@ -1,5 +1,7 @@
-﻿import time
+﻿import math
+import time
 from math import log10
+from pprint import pprint
 import pygame
 
 image = [[(255, 0, 0) if x < 900 else (0, 255, 0) for x in range(1000)] for y in range(1000)]
@@ -31,6 +33,19 @@ YBcBr_to_RGB_Matrix = [
 	[0.9978765356170761, 2.1234643829238373, 0.000011016302000312398]
 ]
 
+def generate_dct_matrix(dim=8):
+	ans = []
+	for y in range(dim):
+		row = []
+		if y == 0:
+			alpha = 1.0 / math.sqrt(dim)
+		else:
+			alpha = math.sqrt(2.0 / dim)
+		for x in range(dim):
+			row.append(alpha * math.cos(math.pi * y * (2 * x + 1) / (2 * dim)))
+		ans.append(row)
+	return ans
+
 def draw_scaled_image(image, scale):
 	result = []
 	for y in range(len(image)):
@@ -41,7 +56,6 @@ def draw_scaled_image(image, scale):
 		for i in range(scale):
 			result.append(row)
 	draw_image(result)
-
 
 def draw_image(image):
 	h = len(image)
@@ -106,7 +120,10 @@ def variance(image):
 	return var
 
 def signal_to_noise_ratio(original, changed):
-	return 10 * log10(variance(original)/mean_squared_error(original, changed))
+	mse = mean_squared_error(original, changed)
+	if mse == 0:
+		return float("inf")
+	return 10 * log10(variance(original)/mse)
 
 def peak_signal_to_noise_ratio(original, changed, max_value):
 	mse = mean_squared_error(original, changed)
@@ -177,27 +194,146 @@ def RGB_to_YCbCr(img):
 def YCbCr_to_RGB(img):
 	return [[(clamp_and_round(color[0], 0, 255), clamp_and_round(color[1], 0, 255), clamp_and_round(color[2], 0, 255)) for color in row] for row in transform_image(YBcBr_to_RGB_Matrix, img, pre_offset=(0, -128, -128))]
 
+def transpose_matrix(matrix):
+	new_matrix = []
+	for x in range(len(matrix[0])):
+		row = []
+		for y in range(len(matrix)):
+			row.append(matrix[y][x])
+		new_matrix.append(row)
+	return new_matrix
 
+def channel_discrete_cosine_transform(channel, reverse=False):
+	dct_matrix = generate_dct_matrix(dim=8)
+	dct_matrix_transposed = transpose_matrix(dct_matrix)
+	if reverse:
+		return matrix_multiplication(matrix_multiplication(dct_matrix_transposed, channel), dct_matrix)
+	return matrix_multiplication(matrix_multiplication(dct_matrix, channel), dct_matrix_transposed)
 
-#draw_image(image)
+def block_discrete_cosine_transform(block, reverse=False):
+	y_channel, cb_channel, cr_channel = [], [], []
+	for y in range(8):
+		y_row, cb_row, cr_row = [], [], []
+		for x in range(8):
+			y_val, cb_val, cr_val = block[y][x]
+			y_row.append(y_val)
+			cb_row.append(cb_val)
+			cr_row.append(cr_val)
+		y_channel.append(y_row)
+		cb_channel.append(cb_row)
+		cr_channel.append(cr_row)
+	y_channel_dct = channel_discrete_cosine_transform(y_channel, reverse=reverse)
+	cb_channel_dct = channel_discrete_cosine_transform(cb_channel, reverse=reverse)
+	cr_channel_dct = channel_discrete_cosine_transform(cr_channel, reverse=reverse)
+	block_dct = []
+	for y in range(8):
+		row = []
+		for x in range(8):
+			row.append((y_channel_dct[y][x], cb_channel_dct[y][x], cr_channel_dct[y][x]))
+		block_dct.append(row)
+
+	return block_dct
+
+def chroma_subsample(img, type="422"):
+	if type == "422":
+		return [[(row[col_index][0], row[col_index][1], row[col_index][2])
+		  if col_index % 2 == 0 else (row[col_index][0], row[col_index - 1][1], row[col_index - 1][2])
+		  for col_index in range(len(img[0]))] for row in img]
+	elif type == "420":
+		return [[(img[row_index][col_index][0], img[row_index][col_index][1], img[row_index][col_index][2])
+				 if col_index % 2 == 0 else (img[row_index][col_index][0], img[row_index][col_index - 1][1], img[row_index][col_index - 1][2])
+				 for col_index in range(len(img[0]))] if row_index % 2 == 0 else
+				[(img[row_index-1][col_index][0], img[row_index-1][col_index][1], img[row_index-1][col_index][2])
+				 for col_index in range(len(img[0]))]
+				for row_index in range(len(img))]
+	return None
+
+def draw_with_info(image, original, sleeptime=3, scale=1):
+	draw_scaled_image(image, scale)
+	mse = mean_squared_error(original, image)
+	snr = signal_to_noise_ratio(original, image)
+	psnr = peak_signal_to_noise_ratio(original, image, 255)
+	print(f'{mse=}')
+	print(f'{snr=}')
+	print(f'{psnr=}\n')
+	time.sleep(sleeptime)
+
+# TODO: fix work with wrong size
+def split_in_blocks(img, block_size):
+	result = []
+
+	for y in range(0, len(img), block_size):
+		for x in range(0, len(img[0]), block_size):
+			block = []
+			for a in range(block_size):
+				row = []
+				for b in range(block_size):
+					row.append(img[y + a][x + b])
+				block.append(row)
+			result.append(block)
+	return result
+
+def pad_block(img, multiple):
+	if not len(img):
+		return None
+
+	result = [ row.copy() for row in img ]
+
+	num_cols = len(img[0])
+	num_rows = len(img)
+
+	padding_cols = ( -num_cols ) % multiple
+	padding_rows = ( -num_rows ) % multiple
+
+	for row in range(num_rows):
+		for i in range(padding_cols):
+			result[row].append(img[row][-1])
+
+	last_row = result[-1]
+	for i in range(padding_rows):
+		result.append(last_row.copy())
+
+	return result
+
 foto = read_image("image.bmp")
+checkerboard_image = get_checker_pattern(8, 8)
+checkerboard_image_DCT = block_discrete_cosine_transform(checkerboard_image)
+checkerboard_image_DCT_RevDCT = block_discrete_cosine_transform(checkerboard_image_DCT, reverse=True)
+small_checkerboard_image = get_checker_pattern(5, 5)
+padded_small_checkerboard_image = pad_block(small_checkerboard_image, 8)
 
-foto_y = RGB_to_YCbCr(foto)
-foto_422 = [[(row[col_index][0], row[col_index][1], row[col_index][2]) if col_index % 2 == 0 else (row[col_index][0], row[col_index-1][1], row[col_index-1][2]) for col_index in range(len(foto[0]))] for row in foto_y]
-foto_422_RGB = YCbCr_to_RGB(foto_422)
-
-draw_image(foto)
-time.sleep(5)
-draw_image(foto_422_RGB)
-time.sleep(5)
+foto_YCbCr = RGB_to_YCbCr(foto)
+foto_YCbCr_422 = chroma_subsample(foto_YCbCr, type="422")
+foto_YCbCr_422_RGB = YCbCr_to_RGB(foto_YCbCr_422)
+foto_YCbCr_420 = chroma_subsample(foto_YCbCr, type="420")
+foto_YCbCr_420_RGB = YCbCr_to_RGB(foto_YCbCr_420)
 
 
-draw_scaled_image(get_checker_pattern(9, 9), 50)
-time.sleep(5)
+print("Drawing normal image:")
+draw_with_info(foto, foto, sleeptime=5)
 
-print(mean_squared_error(foto, foto))
-print(mean_squared_error(foto, foto_422_RGB))
-print(peak_signal_to_noise_ratio(foto, foto_422_RGB, 255))
+print("Drawing 4:2:2 image")
+draw_with_info(foto_YCbCr_422_RGB, foto)
+
+#TODO: fix 420
+print("Drawing 4:2:0 image")
+draw_with_info(foto_YCbCr_420_RGB, foto)
+
+print("Drawing checker pattern image")
+draw_with_info(checkerboard_image, checkerboard_image, scale=50)
+
+print("Drawing padded checker pattern image")
+draw_with_info(padded_small_checkerboard_image, padded_small_checkerboard_image, scale=50)
+
+print("Drawing DCT checker pattern image")
+draw_with_info(checkerboard_image_DCT_RevDCT, checkerboard_image, sleeptime=0, scale=50)
+
+print()
+pprint(checkerboard_image)
+print("Printing after DCT:")
+pprint(checkerboard_image_DCT)
+
+pprint(checkerboard_image_DCT_RevDCT)
 
 assert(mean_squared_error(foto, YCbCr_to_RGB(RGB_to_YCbCr(foto))) < 1)
 assert(mean_squared_error(foto, foto) <= 0.000000001)
