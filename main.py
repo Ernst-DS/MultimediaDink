@@ -5,6 +5,19 @@ import pygame
 image = [[(255, 0, 0) if x < 900 else (0, 255, 0) for x in range(1000)] for y in range(1000)]
 pygame.display.set_caption("Image")
 
+# kunnen we makkelijk testen per een block
+def get_checker_pattern(w, h):
+	result = []
+	for y in range(h):
+		row = []
+		for x in range(w):
+			if (y + x) % 2 == 0:
+				row.append((255, 255, 255))
+			else:
+				row.append((0, 0, 0))
+		result.append(row)
+	return result
+
 # cursus pg 74
 RGB_to_YBcBr_Matrix = [
 	[ 0.2126, 0.7152, 0.0722 ],
@@ -17,6 +30,18 @@ YBcBr_to_RGB_Matrix = [
 	[1.0002143636813245, -0.21436368132465308, -0.38058967336552146],
 	[0.9978765356170761, 2.1234643829238373, 0.000011016302000312398]
 ]
+
+def draw_scaled_image(image, scale):
+	result = []
+	for y in range(len(image)):
+		row = []
+		for x in range(len(image[0])):
+			for i in range(scale):
+				row.append(image[y][x])
+		for i in range(scale):
+			result.append(row)
+	draw_image(result)
+
 
 def draw_image(image):
 	h = len(image)
@@ -152,6 +177,8 @@ def RGB_to_YCbCr(img):
 def YCbCr_to_RGB(img):
 	return [[(clamp_and_round(color[0], 0, 255), clamp_and_round(color[1], 0, 255), clamp_and_round(color[2], 0, 255)) for color in row] for row in transform_image(YBcBr_to_RGB_Matrix, img, pre_offset=(0, -128, -128))]
 
+
+
 #draw_image(image)
 foto = read_image("image.bmp")
 
@@ -162,6 +189,11 @@ foto_422_RGB = YCbCr_to_RGB(foto_422)
 draw_image(foto)
 time.sleep(5)
 draw_image(foto_422_RGB)
+time.sleep(5)
+
+
+draw_scaled_image(get_checker_pattern(9, 9), 50)
+time.sleep(5)
 
 print(mean_squared_error(foto, foto))
 print(mean_squared_error(foto, foto_422_RGB))
